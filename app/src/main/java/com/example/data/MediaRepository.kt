@@ -1,0 +1,258 @@
+package com.example.data
+
+import android.content.Context
+import android.content.Intent
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.documentfile.provider.DocumentFile
+import com.example.data.local.EqPresetEntity
+import com.example.data.local.MediaItemEntity
+import com.example.data.local.MediaKind
+import com.example.data.local.NovaDao
+import com.example.data.local.WatchlistEntity
+import com.example.data.model.CuratedCatalog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+class MediaRepository(
+    private val context: Context,
+    private val dao: NovaDao,
+) {
+    val videos: Flow<List<MediaItemEntity>> = dao.observeVideos()
+    val audioTracks: Flow<List<MediaItemEntity>> = dao.observeAudio()
+    val recentlyPlayed: Flow<List<MediaItemEntity>> = dao.observeRecentlyPlayed()
+    val favorites: Flow<List<MediaItemEntity>> = dao.observeFavorites()
+    val watchlist: Flow<List<WatchlistEntity>> = dao.observeWatchlist()
+    val eqPresets: Flow<List<EqPresetEntity>> = dao.observeEqPresets()
+
+    suspend fun seedBuiltInPresets() = withContext(Dispatchers.IO) {
+        CuratedCatalog.builtInAudioPresets.forEach { preset ->
+            dao.upsertEqPreset(
+                EqPresetEntity(
+                    name = preset.name,
+                    bandLevelsCsv = preset.bands.joinToString(","),
+                    bassBoost = preset.bassBoost,
+                    virtualizer = preset.virtualizer,
+                    isBuiltIn = true,
+                ),
+            )
+        }
+    }
+
+    suspend fun importMediaUri(uri: Uri, kind: MediaKind, folderLabel: String = "Picked"): MediaItemEntity =
+        withContext(Dispatchers.IO) {
+            tryPersistPermission(uri)
+            val meta = extractMetadata(uri, kind)
+            val entity = MediaItemEntity(
+                id = "local_${uri.toString().hashCode()}_${kind.name}",
+                title = meta.displayName,
+                uriString = uri.toString(),
+                kind = kind.name,
+                folderName = folderLabel,
+                durationMs = meta.durationMs,
+                fileSizeBytes = meta.sizeBytes,
+                resolutionLabel = meta.resolutionLabel,
+                artistOrSubtitle = meta.artistOrSubtitle,
+                addedAt = System.currentTimeMillis(),
+            )
+            dao.upsertMedia(entity)
+            entity
+        }
+
+    suspend fun importFolderTree(treeUri: Uri): Int = withContext(Dispatchers.IO) {
+        tryPersistPermission(treeUri)
+        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@withContext 0
+        val folderName = root.name ?: "Linked Folder"
+        val items = mutableListOf<MediaItemEntity>()
+        val queue = ArrayDeque<DocumentFile>()
+        queue.add(root)
+        var scanned = 0
+        while (queue.isNotEmpty() && scanned < 200) {
+            val dir = queue.removeFirst()
+            dir.listFiles().forEach { child ->
+                scanned++
+                if (child.isDirectory && scanned < 200) {
+                    queue.add(child)
+                } else if (child.isFile) {
+                    val mime = child.type.orEmpty()
+                    val name = child.name.orEmpty().lowercase()
+                    val kind = when {
+                        mime.startsWith("video/") || name.endsWithAny(".mp4", ".mkv", ".webm", ".avi", ".mov", ".3gp") -> MediaKind.VIDEO
+                        mime.startsWith("audio/") || name.endsWithAny(".mp3", ".m4a", ".flac", ".wav", ".ogg", ".aac") -> MediaKind.AUDIO
+                        else -> null
+                    }
+                    if (kind != null) {
+                        val meta = extractMetadata(child.uri, kind, fallbackName = child.name)
+                        items.add(
+                            MediaItemEntity(
+                                id = "tree_${child.uri.toString().hashCode()}",
+                                title = meta.displayName,
+                                uriString = child.uri.toString(),
+                                kind = kind.name,
+                                folderName = dir.name ?: folderName,
+                                durationMs = meta.durationMs,
+                                fileSizeBytes = child.length().takeIf { it > 0 } ?: meta.sizeBytes,
+                                resolutionLabel = meta.resolutionLabel,
+                                artistOrSubtitle = meta.artistOrSubtitle,
+                                addedAt = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        if (items.isNotEmpty()) dao.upsertAllMedia(items)
+        items.size
+    }
+
+    suspend fun addNetworkStream(title: String, url: String): MediaItemEntity = withContext(Dispatchers.IO) {
+        val cleanTitle = title.ifBlank {
+            url.substringAfterLast('/').substringBefore('?').ifBlank { "Network Stream" }
+        }
+        val entity = MediaItemEntity(
+            id = "stream_${UUID.randomUUID().toString().take(8)}",
+            title = cleanTitle,
+            uriString = url.trim(),
+            kind = MediaKind.STREAM.name,
+            folderName = "Network / SMB",
+            resolutionLabel = if (url.contains(".m3u8", ignoreCase = true)) "HLS" else "NET",
+            artistOrSubtitle = url.trim(),
+            addedAt = System.currentTimeMillis(),
+        )
+        dao.upsertMedia(entity)
+        entity
+    }
+
+    suspend fun updatePlaybackProgress(id: String, positionMs: Long, durationMs: Long) {
+        dao.updateProgress(id, positionMs, durationMs, System.currentTimeMillis())
+    }
+
+    suspend fun toggleFavorite(item: MediaItemEntity) {
+        dao.setFavorite(item.id, !item.isFavorite)
+    }
+
+    suspend fun attachSubtitle(itemId: String, subtitleUri: Uri?) {
+        subtitleUri?.let { tryPersistPermission(it) }
+        dao.attachSubtitle(itemId, subtitleUri?.toString())
+    }
+
+    suspend fun deleteMedia(id: String) {
+        dao.deleteMediaById(id)
+    }
+
+    suspend fun toggleWatchlist(catalogId: String, title: String, currentlySaved: Boolean) {
+        if (currentlySaved) {
+            dao.removeFromWatchlist(catalogId)
+        } else {
+            dao.addToWatchlist(WatchlistEntity(catalogId = catalogId, title = title))
+        }
+    }
+
+    suspend fun saveCustomEqPreset(name: String, bands: List<Int>, bassBoost: Int, virtualizer: Int) {
+        dao.upsertEqPreset(
+            EqPresetEntity(
+                name = name.trim(),
+                bandLevelsCsv = bands.joinToString(","),
+                bassBoost = bassBoost,
+                virtualizer = virtualizer,
+                isBuiltIn = false,
+            ),
+        )
+    }
+
+    suspend fun deleteCustomEqPreset(name: String) {
+        dao.deleteCustomPreset(name)
+    }
+
+    private fun tryPersistPermission(uri: Uri) {
+        runCatching {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+            context.contentResolver.takePersistableUriPermission(uri, flags)
+        }
+    }
+
+    private fun extractMetadata(
+        uri: Uri,
+        kind: MediaKind,
+        fallbackName: String? = null,
+    ): ExtractedMeta {
+        var displayName = fallbackName ?: queryDisplayName(uri) ?: "Untitled Media"
+        var sizeBytes = queryFileSize(uri)
+        var durationMs = 0L
+        var resolution = if (kind == MediaKind.VIDEO) "HD" else "HI-RES"
+        var artist = if (kind == MediaKind.VIDEO) "Local Video" else "Unknown Artist"
+
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            if (kind == MediaKind.VIDEO) {
+                val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val maxDim = maxOf(width, height)
+                resolution = when {
+                    maxDim >= 3800 -> "4K"
+                    maxDim >= 2500 -> "2K"
+                    maxDim >= 1800 -> "1080p"
+                    maxDim >= 1200 -> "720p"
+                    maxDim > 0 -> "SD"
+                    else -> "HD"
+                }
+                val metaTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                if (!metaTitle.isNullOrBlank()) displayName = metaTitle
+            } else {
+                val metaTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                val metaArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+                if (!metaTitle.isNullOrBlank()) displayName = metaTitle
+                if (!metaArtist.isNullOrBlank()) artist = metaArtist
+                resolution = when {
+                    bitrate >= 900_000 -> "FLAC"
+                    bitrate >= 256_000 -> "320k"
+                    bitrate > 0 -> "${bitrate / 1000}k"
+                    else -> "HD"
+                }
+            }
+        } catch (_: Exception) {
+            // Leave graceful fallbacks if URI restricts metadata extraction
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        val cleanName = displayName.substringBeforeLast('.')
+        return ExtractedMeta(
+            displayName = cleanName.ifBlank { displayName },
+            durationMs = durationMs,
+            sizeBytes = sizeBytes,
+            resolutionLabel = resolution,
+            artistOrSubtitle = artist,
+        )
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
+    private fun queryFileSize(uri: Uri): Long = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getLong(0) else 0L
+        } ?: 0L
+    }.getOrDefault(0L)
+
+    private data class ExtractedMeta(
+        val displayName: String,
+        val durationMs: Long,
+        val sizeBytes: Long,
+        val resolutionLabel: String,
+        val artistOrSubtitle: String,
+    )
+
+    private fun String.endsWithAny(vararg suffixes: String): Boolean =
+        suffixes.any { this.endsWith(it) }
+}
