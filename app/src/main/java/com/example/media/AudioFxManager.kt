@@ -17,7 +17,7 @@ class AudioFxManager {
     private var loudnessEnhancer: LoudnessEnhancer? = null
 
     fun attachToSession(audioSessionId: Int) {
-        if (audioSessionId == 0 || audioSessionId == attachedSessionId) return
+        if (audioSessionId <= 0 || audioSessionId == attachedSessionId) return
         release()
         attachedSessionId = audioSessionId
         runCatching { equalizer = Equalizer(0, audioSessionId).apply { enabled = true } }

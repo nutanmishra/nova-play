@@ -3,14 +3,21 @@ package com.example.media
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.DrawableRes
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +76,7 @@ data class PlaybackUiState(
     val errorMessage: String? = null,
 )
 
+@OptIn(UnstableApi::class)
 class MediaPlaybackController(
     private val context: Context,
     private val onPersistProgress: (id: String, positionMs: Long, durationMs: Long) -> Unit,
@@ -77,22 +85,7 @@ class MediaPlaybackController(
     private val audioFx = AudioFxManager()
     private var progressJob: Job? = null
     private var lastPersistAtMs = 0L
-
-    val player: ExoPlayer = ExoPlayer.Builder(
-        context,
-        DefaultRenderersFactory(context).setExtensionRendererMode(
-            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
-        ),
-    )
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build(),
-            true,
-        )
-        .setHandleAudioBecomingNoisy(true)
-        .build()
+    private var exoPlayer: ExoPlayer? = null
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -103,58 +96,110 @@ class MediaPlaybackController(
     private var cachedVirt = 260
     private var cachedLoudness = 0
 
-    init {
-        player.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _state.update { it.copy(isPlaying = isPlaying) }
-                if (isPlaying) {
-                    audioFx.attachToSession(player.audioSessionId)
-                    audioFx.applySettings(cachedEqEnabled, cachedBands, cachedBass, cachedVirt, cachedLoudness)
-                    startProgressLoop()
-                } else {
-                    persistCurrentPosition()
-                }
-            }
+    /** Lazily instantiates ExoPlayer so app startup stays lightweight and fast across API 24-37. */
+    fun ensurePlayer(): ExoPlayer {
+        exoPlayer?.let { return it }
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                val buffering = playbackState == Player.STATE_BUFFERING
-                val duration = player.duration.coerceAtLeast(0L)
-                _state.update {
-                    it.copy(
-                        isBuffering = buffering,
-                        durationMs = if (duration > 0) duration else it.durationMs,
-                        errorMessage = if (playbackState == Player.STATE_READY) null else it.errorMessage,
-                    )
-                }
-                if (playbackState == Player.STATE_ENDED) {
-                    persistCurrentPosition()
-                    if (!_state.value.repeatOne && _state.value.queueIndex < _state.value.queue.lastIndex) {
-                        playNext()
-                    }
-                }
-            }
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("NovaPlay/1.0 (Linux; Android) ExoPlayer")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
 
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                audioFx.attachToSession(audioSessionId)
-                audioFx.applySettings(cachedEqEnabled, cachedBands, cachedBass, cachedVirt, cachedLoudness)
-            }
+        val mediaSourceFactory = DefaultMediaSourceFactory(
+            DefaultDataSource.Factory(context, httpDataSourceFactory),
+        )
 
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                _state.update {
-                    it.copy(videoWidth = videoSize.width, videoHeight = videoSize.height)
+        val created = ExoPlayer.Builder(
+            context,
+            DefaultRenderersFactory(context)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+                .setEnableDecoderFallback(true),
+        )
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+
+        created.addListener(playerListener)
+        exoPlayer = created
+        return created
+    }
+
+    val playerOrNull: ExoPlayer?
+        get() = exoPlayer
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isPlaying = isPlaying) }
+            if (isPlaying) {
+                attachAudioFxIfReady(exoPlayer?.audioSessionId ?: 0)
+                startProgressLoop()
+            } else {
+                persistCurrentPosition()
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val buffering = playbackState == Player.STATE_BUFFERING
+            val duration = exoPlayer?.duration?.coerceAtLeast(0L) ?: 0L
+            _state.update {
+                it.copy(
+                    isBuffering = buffering,
+                    durationMs = if (duration > 0) duration else it.durationMs,
+                    errorMessage = if (playbackState == Player.STATE_READY) null else it.errorMessage,
+                )
+            }
+            if (playbackState == Player.STATE_ENDED) {
+                persistCurrentPosition()
+                if (!_state.value.repeatOne && _state.value.queueIndex < _state.value.queue.lastIndex) {
+                    playNext()
                 }
             }
+        }
 
-            override fun onPlayerError(error: PlaybackException) {
-                _state.update {
-                    it.copy(
-                        isBuffering = false,
-                        isPlaying = false,
-                        errorMessage = error.localizedMessage ?: "Unable to play this media stream.",
-                    )
-                }
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            attachAudioFxIfReady(audioSessionId)
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            _state.update {
+                it.copy(videoWidth = videoSize.width, videoHeight = videoSize.height)
             }
-        })
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val friendlyMessage = when (val cause = error.cause) {
+                is HttpDataSource.InvalidResponseCodeException -> when (cause.responseCode) {
+                    403 -> "Access denied (HTTP 403). This stream URL blocked playback."
+                    404 -> "Stream not found (HTTP 404). Please verify the link."
+                    else -> "Server returned HTTP ${cause.responseCode}."
+                }
+                is HttpDataSource.HttpDataSourceException ->
+                    "Network error while loading stream. Check your connection."
+                else -> error.localizedMessage ?: "Unable to play this media stream."
+            }
+            _state.update {
+                it.copy(
+                    isBuffering = false,
+                    isPlaying = false,
+                    errorMessage = friendlyMessage,
+                )
+            }
+        }
+    }
+
+    private fun attachAudioFxIfReady(sessionId: Int) {
+        if (sessionId > 0 && _state.value.isPlaying) {
+            audioFx.attachToSession(sessionId)
+            audioFx.applySettings(cachedEqEnabled, cachedBands, cachedBass, cachedVirt, cachedLoudness)
+        }
     }
 
     fun playMedia(
@@ -195,10 +240,16 @@ class MediaPlaybackController(
             )
         }
 
-        val mediaItem = MediaItem.Builder()
+        val player = ensurePlayer()
+        val mediaItemBuilder = MediaItem.Builder()
             .setMediaId(media.id)
             .setUri(media.uriString)
-            .build()
+        if (media.uriString.contains(".m3u8", ignoreCase = true)) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        } else if (media.uriString.contains(".mpd", ignoreCase = true)) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+        }
+        val mediaItem = mediaItemBuilder.build()
 
         player.setMediaItem(mediaItem, media.resumePositionMs.coerceAtLeast(0L))
         player.setPlaybackSpeed(defaultSpeed)
@@ -208,6 +259,7 @@ class MediaPlaybackController(
     }
 
     fun togglePlayPause() {
+        val player = exoPlayer ?: return
         if (player.isPlaying) {
             player.pause()
         } else {
@@ -219,6 +271,7 @@ class MediaPlaybackController(
     }
 
     fun seekTo(positionMs: Long) {
+        val player = exoPlayer ?: return
         val max = _state.value.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
         val target = positionMs.coerceIn(0L, max)
         player.seekTo(target)
@@ -227,10 +280,12 @@ class MediaPlaybackController(
     }
 
     fun seekBy(deltaMs: Long) {
+        val player = exoPlayer ?: return
         seekTo(player.currentPosition + deltaMs)
     }
 
     fun seekToNextSubtitle(): Boolean {
+        val player = exoPlayer ?: return false
         val target = SubtitleParser.findNextCueStart(_state.value.subtitleCues, player.currentPosition)
             ?: return false
         seekTo(target)
@@ -238,6 +293,7 @@ class MediaPlaybackController(
     }
 
     fun seekToPrevSubtitle(): Boolean {
+        val player = exoPlayer ?: return false
         val target = SubtitleParser.findPrevCueStart(_state.value.subtitleCues, player.currentPosition)
             ?: return false
         seekTo(target)
@@ -246,7 +302,7 @@ class MediaPlaybackController(
 
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 3.0f)
-        player.setPlaybackSpeed(clamped)
+        exoPlayer?.setPlaybackSpeed(clamped)
         _state.update { it.copy(playbackSpeed = clamped) }
     }
 
@@ -262,7 +318,7 @@ class MediaPlaybackController(
 
     fun toggleRepeatOne() {
         val next = !_state.value.repeatOne
-        player.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        exoPlayer?.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         _state.update { it.copy(repeatOne = next) }
     }
 
@@ -272,7 +328,7 @@ class MediaPlaybackController(
 
     fun toggleMute() {
         val next = !_state.value.isMuted
-        player.volume = if (next) 0f else 1f
+        exoPlayer?.volume = if (next) 0f else 1f
         _state.update { it.copy(isMuted = next) }
     }
 
@@ -283,7 +339,8 @@ class MediaPlaybackController(
     fun loadExternalSubtitle(uri: Uri, displayName: String? = null) {
         scope.launch {
             val cues = SubtitleParser.loadFromUri(context, uri, displayName.orEmpty())
-            val active = SubtitleParser.findActiveCue(cues, player.currentPosition)?.text
+            val pos = exoPlayer?.currentPosition ?: 0L
+            val active = SubtitleParser.findActiveCue(cues, pos)?.text
             _state.update {
                 it.copy(
                     subtitleCues = cues,
@@ -295,8 +352,8 @@ class MediaPlaybackController(
         }
     }
 
-    fun setHwDecoderLabel(hwEnabled: Boolean) {
-        _state.update { it.copy(decoderLabel = if (hwEnabled) "HW+" else "SW") }
+    fun setDecoderLabel(label: String) {
+        _state.update { it.copy(decoderLabel = label) }
     }
 
     fun openFullscreenPlayer() {
@@ -309,8 +366,8 @@ class MediaPlaybackController(
 
     fun closePlayer() {
         persistCurrentPosition()
-        player.stop()
-        player.clearMediaItems()
+        exoPlayer?.stop()
+        exoPlayer?.clearMediaItems()
         progressJob?.cancel()
         _state.update { PlaybackUiState(decoderLabel = it.decoderLabel) }
     }
@@ -328,7 +385,8 @@ class MediaPlaybackController(
     }
 
     fun playPrevious() {
-        if (player.currentPosition > 4000L) {
+        val pos = exoPlayer?.currentPosition ?: 0L
+        if (pos > 4000L) {
             seekTo(0L)
             return
         }
@@ -351,14 +409,18 @@ class MediaPlaybackController(
         cachedBass = bassBoost
         cachedVirt = virtualizer
         cachedLoudness = loudnessGainMb
-        audioFx.attachToSession(player.audioSessionId)
-        audioFx.applySettings(enabled, bandsMb, bassBoost, virtualizer, loudnessGainMb)
+        val sessionId = exoPlayer?.audioSessionId ?: 0
+        if (sessionId > 0 && _state.value.isPlaying) {
+            audioFx.attachToSession(sessionId)
+            audioFx.applySettings(enabled, bandsMb, bassBoost, virtualizer, loudnessGainMb)
+        }
     }
 
     private fun startProgressLoop() {
         progressJob?.cancel()
         progressJob = scope.launch {
             while (true) {
+                val player = exoPlayer ?: break
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 val buffered = player.bufferedPosition.coerceAtLeast(0L)
                 val dur = player.duration.coerceAtLeast(0L)
@@ -387,8 +449,8 @@ class MediaPlaybackController(
 
     private fun persistCurrentPosition() {
         val active = _state.value.activeMedia ?: return
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        val dur = player.duration.coerceAtLeast(0L)
+        val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val dur = exoPlayer?.duration?.coerceAtLeast(0L) ?: 0L
         if (pos > 1000L) {
             lastPersistAtMs = System.currentTimeMillis()
             onPersistProgress(active.id, pos, dur)
@@ -399,6 +461,7 @@ class MediaPlaybackController(
         persistCurrentPosition()
         progressJob?.cancel()
         audioFx.release()
-        player.release()
+        exoPlayer?.release()
+        exoPlayer = null
     }
 }

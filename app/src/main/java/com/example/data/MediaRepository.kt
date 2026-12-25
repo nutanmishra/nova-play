@@ -6,15 +6,20 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
+import com.example.data.local.DownloadEntity
 import com.example.data.local.EqPresetEntity
 import com.example.data.local.MediaItemEntity
 import com.example.data.local.MediaKind
+import com.example.data.local.NetworkServerEntity
 import com.example.data.local.NovaDao
+import com.example.data.local.PlaylistEntity
+import com.example.data.local.PlaylistItemCrossRef
 import com.example.data.local.WatchlistEntity
 import com.example.data.model.CuratedCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 class MediaRepository(
@@ -23,10 +28,17 @@ class MediaRepository(
 ) {
     val videos: Flow<List<MediaItemEntity>> = dao.observeVideos()
     val audioTracks: Flow<List<MediaItemEntity>> = dao.observeAudio()
+    val privateMedia: Flow<List<MediaItemEntity>> = dao.observePrivateMedia()
+    val recycleBin: Flow<List<MediaItemEntity>> = dao.observeRecycleBin()
+    val allNonDeleted: Flow<List<MediaItemEntity>> = dao.observeAllNonDeleted()
     val recentlyPlayed: Flow<List<MediaItemEntity>> = dao.observeRecentlyPlayed()
     val favorites: Flow<List<MediaItemEntity>> = dao.observeFavorites()
     val watchlist: Flow<List<WatchlistEntity>> = dao.observeWatchlist()
     val eqPresets: Flow<List<EqPresetEntity>> = dao.observeEqPresets()
+    val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
+    val playlistItems: Flow<List<PlaylistItemCrossRef>> = dao.observePlaylistItems()
+    val downloads: Flow<List<DownloadEntity>> = dao.observeDownloads()
+    val networkServers: Flow<List<NetworkServerEntity>> = dao.observeNetworkServers()
 
     suspend fun seedBuiltInPresets() = withContext(Dispatchers.IO) {
         CuratedCatalog.builtInAudioPresets.forEach { preset ->
@@ -42,7 +54,7 @@ class MediaRepository(
         }
     }
 
-    suspend fun importMediaUri(uri: Uri, kind: MediaKind, folderLabel: String = "Picked"): MediaItemEntity =
+    suspend fun importMediaUri(uri: Uri, kind: MediaKind, folderLabel: String = "Videos"): MediaItemEntity =
         withContext(Dispatchers.IO) {
             tryPersistPermission(uri)
             val meta = extractMetadata(uri, kind)
@@ -108,23 +120,24 @@ class MediaRepository(
         items.size
     }
 
-    suspend fun addNetworkStream(title: String, url: String): MediaItemEntity = withContext(Dispatchers.IO) {
-        val cleanTitle = title.ifBlank {
-            url.substringAfterLast('/').substringBefore('?').ifBlank { "Network Stream" }
+    suspend fun addNetworkStream(title: String, url: String, folderLabel: String = "Network"): MediaItemEntity =
+        withContext(Dispatchers.IO) {
+            val cleanTitle = title.ifBlank {
+                url.substringAfterLast('/').substringBefore('?').ifBlank { "Network Stream" }
+            }
+            val entity = MediaItemEntity(
+                id = "stream_${UUID.randomUUID().toString().take(8)}",
+                title = cleanTitle,
+                uriString = url.trim(),
+                kind = MediaKind.STREAM.name,
+                folderName = folderLabel,
+                resolutionLabel = if (url.contains(".m3u8", ignoreCase = true)) "HLS" else "NET",
+                artistOrSubtitle = url.trim(),
+                addedAt = System.currentTimeMillis(),
+            )
+            dao.upsertMedia(entity)
+            entity
         }
-        val entity = MediaItemEntity(
-            id = "stream_${UUID.randomUUID().toString().take(8)}",
-            title = cleanTitle,
-            uriString = url.trim(),
-            kind = MediaKind.STREAM.name,
-            folderName = "Network / SMB",
-            resolutionLabel = if (url.contains(".m3u8", ignoreCase = true)) "HLS" else "NET",
-            artistOrSubtitle = url.trim(),
-            addedAt = System.currentTimeMillis(),
-        )
-        dao.upsertMedia(entity)
-        entity
-    }
 
     suspend fun updatePlaybackProgress(id: String, positionMs: Long, durationMs: Long) {
         dao.updateProgress(id, positionMs, durationMs, System.currentTimeMillis())
@@ -134,13 +147,33 @@ class MediaRepository(
         dao.setFavorite(item.id, !item.isFavorite)
     }
 
+    suspend fun setPrivate(id: String, isPrivate: Boolean) {
+        dao.setPrivate(id, isPrivate)
+    }
+
+    suspend fun moveToRecycleBin(id: String) {
+        dao.setDeleted(id, true, System.currentTimeMillis())
+    }
+
+    suspend fun restoreFromRecycleBin(id: String) {
+        dao.setDeleted(id, false, 0L)
+    }
+
+    suspend fun renameMedia(id: String, newTitle: String) {
+        if (newTitle.isNotBlank()) dao.renameMedia(id, newTitle.trim())
+    }
+
     suspend fun attachSubtitle(itemId: String, subtitleUri: Uri?) {
         subtitleUri?.let { tryPersistPermission(it) }
         dao.attachSubtitle(itemId, subtitleUri?.toString())
     }
 
-    suspend fun deleteMedia(id: String) {
+    suspend fun deleteMediaPermanently(id: String) {
         dao.deleteMediaById(id)
+    }
+
+    suspend fun emptyRecycleBin() {
+        dao.emptyRecycleBin()
     }
 
     suspend fun toggleWatchlist(catalogId: String, title: String, currentlySaved: Boolean) {
@@ -167,6 +200,83 @@ class MediaRepository(
         dao.deleteCustomPreset(name)
     }
 
+    // Playlists
+    suspend fun createPlaylist(name: String): PlaylistEntity {
+        val playlist = PlaylistEntity(
+            id = "pl_${UUID.randomUUID().toString().take(8)}",
+            name = name.trim().ifBlank { "My Playlist" },
+        )
+        dao.upsertPlaylist(playlist)
+        return playlist
+    }
+
+    suspend fun deletePlaylist(id: String) {
+        dao.clearPlaylistItems(id)
+        dao.deletePlaylist(id)
+    }
+
+    suspend fun addItemToPlaylist(playlistId: String, mediaId: String) {
+        dao.addItemToPlaylist(PlaylistItemCrossRef(playlistId = playlistId, mediaId = mediaId))
+    }
+
+    suspend fun removeItemFromPlaylist(playlistId: String, mediaId: String) {
+        dao.removeItemFromPlaylist(playlistId, mediaId)
+    }
+
+    // Downloads
+    suspend fun upsertDownload(entity: DownloadEntity) = dao.upsertDownload(entity)
+
+    suspend fun updateDownloadProgress(
+        id: String,
+        downloaded: Long,
+        total: Long,
+        status: String,
+        localPath: String,
+        error: String?,
+    ) = dao.updateDownloadProgress(id, downloaded, total, status, localPath, error)
+
+    suspend fun deleteDownload(item: DownloadEntity) = withContext(Dispatchers.IO) {
+        if (item.localPath.isNotBlank()) {
+            runCatching { File(item.localPath).delete() }
+        }
+        dao.deleteDownload(item.id)
+    }
+
+    suspend fun clearAppCache(): Long = withContext(Dispatchers.IO) {
+        val cacheDir = context.cacheDir ?: return@withContext 0L
+        val before = folderSizeBytes(cacheDir)
+        cacheDir.listFiles()?.forEach { child ->
+            if (child.name != "novaplay_keep") {
+                runCatching { child.deleteRecursively() }
+            }
+        }
+        before
+    }
+
+    fun getAppCacheBytes(): Long = folderSizeBytes(context.cacheDir)
+
+    fun getDownloadsStorageBytes(): Long = folderSizeBytes(File(context.filesDir, "novaplay_downloads"))
+
+    fun getClipsStorageBytes(): Long = folderSizeBytes(File(context.filesDir, "novaplay_clips"))
+
+    // Network Servers
+    suspend fun addNetworkServer(label: String, protocol: String, hostUrl: String) {
+        val server = NetworkServerEntity(
+            id = "srv_${UUID.randomUUID().toString().take(8)}",
+            label = label.trim().ifBlank { "$protocol Server" },
+            protocol = protocol,
+            hostUrl = hostUrl.trim(),
+        )
+        dao.upsertNetworkServer(server)
+    }
+
+    suspend fun deleteNetworkServer(id: String) = dao.deleteNetworkServer(id)
+
+    private fun folderSizeBytes(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
     private fun tryPersistPermission(uri: Uri) {
         runCatching {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -180,7 +290,7 @@ class MediaRepository(
         fallbackName: String? = null,
     ): ExtractedMeta {
         var displayName = fallbackName ?: queryDisplayName(uri) ?: "Untitled Media"
-        var sizeBytes = queryFileSize(uri)
+        val sizeBytes = queryFileSize(uri)
         var durationMs = 0L
         var resolution = if (kind == MediaKind.VIDEO) "HD" else "HI-RES"
         var artist = if (kind == MediaKind.VIDEO) "Local Video" else "Unknown Artist"

@@ -10,8 +10,12 @@ import androidx.room.RoomDatabase
         MediaItemEntity::class,
         WatchlistEntity::class,
         EqPresetEntity::class,
+        PlaylistEntity::class,
+        PlaylistItemCrossRef::class,
+        DownloadEntity::class,
+        NetworkServerEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class NovaDatabase : RoomDatabase() {
@@ -27,7 +31,10 @@ abstract class NovaDatabase : RoomDatabase() {
                     context.applicationContext,
                     NovaDatabase::class.java,
                     "novaplay.db",
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

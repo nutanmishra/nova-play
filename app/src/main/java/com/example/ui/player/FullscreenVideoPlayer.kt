@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ClosedCaptionOff
 import androidx.compose.material.icons.filled.Equalizer
@@ -138,13 +139,14 @@ fun FullscreenVideoPlayer(
     onUpdateSubtitleStyle: (Float, Float, Float) -> Unit,
     onToggleNightMode: () -> Unit,
     onOpenEqualizerStudio: () -> Unit,
+    onOpenCast: () -> Unit = {},
 ) {
     BackHandler(enabled = !isInPipMode) { onBackMinimize() }
 
     val context = LocalContext.current
     val activity = context as? Activity
-    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val maxVolume = remember { (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1) }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
@@ -296,9 +298,10 @@ fun FullscreenVideoPlayer(
                                                 hudValue = brightnessLevel
                                                 hudText = "${(brightnessLevel * 100).toInt()}%"
                                             } else {
-                                                val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                                                val mgr = audioManager ?: return@detectVerticalDragGestures
+                                                val currentVol = mgr.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
                                                 val nextVol = (currentVol + delta * maxVolume * 1.3f).coerceIn(0f, maxVolume.toFloat())
-                                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol.toInt(), 0)
+                                                mgr.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol.toInt(), 0)
                                                 val frac = nextVol / maxVolume.toFloat()
                                                 hudKind = HudOverlayKind.VOLUME
                                                 hudValue = frac
@@ -526,6 +529,16 @@ fun FullscreenVideoPlayer(
                                 color = Color.White.copy(alpha = 0.72f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenCast,
+                            modifier = Modifier.testTag("player_cast_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Cast,
+                                contentDescription = "Cast to TV",
+                                tint = Color.White,
                             )
                         }
                         IconButton(

@@ -81,7 +81,15 @@ object VideoTrimmer {
                     if (sampleTimeUs >= startUs) {
                         if (baseTimeUs < 0L) baseTimeUs = sampleTimeUs
                         bufferInfo.presentationTimeUs = (sampleTimeUs - baseTimeUs).coerceAtLeast(0L)
-                        bufferInfo.flags = extractor.sampleFlags
+                        val sampleFlags = extractor.sampleFlags
+                        var codecFlags = 0
+                        if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                            codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                        }
+                        if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+                            codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                        }
+                        bufferInfo.flags = codecFlags
                         val dstTrack = trackIndexMap[extractor.sampleTrackIndex]
                         if (dstTrack != null) {
                             muxer.writeSampleData(dstTrack, buffer, bufferInfo)

@@ -4,6 +4,7 @@ import android.app.Application
 import com.example.data.MediaRepository
 import com.example.data.local.NovaDatabase
 import com.example.data.local.PreferencesRepository
+import com.example.media.CastController
 import com.example.media.MediaPlaybackController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,7 @@ class AppContainer(app: Application) {
     val database: NovaDatabase by lazy { NovaDatabase.getInstance(app) }
     val repository: MediaRepository by lazy { MediaRepository(app, database.novaDao()) }
     val preferences: PreferencesRepository by lazy { PreferencesRepository(app) }
+    val castController: CastController by lazy { CastController(app) }
     val playbackController: MediaPlaybackController by lazy {
         MediaPlaybackController(app) { id, pos, dur ->
             appScope.launch {
@@ -28,7 +30,7 @@ class AppContainer(app: Application) {
 
     init {
         appScope.launch {
-            repository.seedBuiltInPresets()
+            runCatching { repository.seedBuiltInPresets() }
         }
     }
 }
@@ -43,7 +45,10 @@ class NovaPlayApp : Application() {
     }
 
     override fun onTerminate() {
-        container.playbackController.release()
+        if (::container.isInitialized) {
+            container.castController.release()
+            container.playbackController.release()
+        }
         super.onTerminate()
     }
 }

@@ -69,18 +69,18 @@ fun StreamUrlDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AssistChip(
                         onClick = {
-                            title = "Tears of Steel (4K Sample)"
-                            url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"
+                            title = "Sintel Trailer (MP4)"
+                            url = "https://media.w3.org/2010/05/sintel/trailer.mp4"
                         },
                         label = { Text("Sample MP4") },
                     )
                     Spacer(Modifier.width(4.dp))
                     AssistChip(
                         onClick = {
-                            title = "Sintel Trailer"
-                            url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4"
+                            title = "Big Buck Bunny (HLS)"
+                            url = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
                         },
-                        label = { Text("Cinema Test") },
+                        label = { Text("HLS Stream") },
                     )
                 }
             }

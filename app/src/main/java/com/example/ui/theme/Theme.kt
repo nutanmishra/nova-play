@@ -9,7 +9,35 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val NovaDarkColorScheme = darkColorScheme(
+private val OledBlueColorScheme = darkColorScheme(
+    primary = ElectricBlue,
+    onPrimary = Color.White,
+    primaryContainer = ElectricBlueContainer,
+    onPrimaryContainer = ElectricBlueLight,
+    secondary = ToolPlaylistTeal,
+    onSecondary = Color(0xFF00211A),
+    secondaryContainer = Color(0xFF0D2E2B),
+    onSecondaryContainer = Color(0xFF96F2DE),
+    tertiary = ToolPrivacyGold,
+    onTertiary = Color(0xFF231700),
+    tertiaryContainer = Color(0xFF3A2A0A),
+    onTertiaryContainer = Color(0xFFFFDC93),
+    background = OledBlack,
+    onBackground = TextPrimary,
+    surface = OledSurface,
+    onSurface = TextPrimary,
+    surfaceVariant = OledSurfaceHigh,
+    onSurfaceVariant = TextSecondary,
+    surfaceContainerLowest = OledBlack,
+    surfaceContainerLow = OledSurface,
+    surfaceContainer = OledSurfaceContainer,
+    surfaceContainerHigh = OledSurfaceHigh,
+    surfaceContainerHighest = OledSurfaceHighest,
+    outline = OledOutline,
+    outlineVariant = OledOutlineSubtle,
+)
+
+private val ObsidianCoralColorScheme = darkColorScheme(
     primary = CoralFlare,
     onPrimary = Color.White,
     primaryContainer = CoralFlareContainer,
@@ -37,15 +65,36 @@ private val NovaDarkColorScheme = darkColorScheme(
     outlineVariant = ObsidianOutlineSubtle,
 )
 
+private val MidnightIndigoColorScheme = OledBlueColorScheme.copy(
+    primary = ElectricIndigo,
+    primaryContainer = ElectricIndigoContainer,
+    onPrimaryContainer = Color(0xFFD5DAFF),
+    background = Color(0xFF070914),
+    surface = Color(0xFF0E1224),
+    surfaceContainer = Color(0xFF161B33),
+    surfaceContainerHigh = Color(0xFF1F2647),
+)
+
+private val WarmAmberColorScheme = OledBlueColorScheme.copy(
+    primary = SunsetAmber,
+    onPrimary = Color(0xFF1C1300),
+    primaryContainer = SunsetAmberContainer,
+    onPrimaryContainer = Color(0xFFFFDD94),
+    background = Color(0xFF0C0906),
+    surface = Color(0xFF16110B),
+    surfaceContainer = Color(0xFF201810),
+    surfaceContainerHigh = Color(0xFF2B2015),
+)
+
 private val NovaLightColorScheme = lightColorScheme(
-    primary = CoralFlare,
+    primary = ElectricBlue,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFFFDAD2),
-    onPrimaryContainer = Color(0xFF3E0A00),
-    secondary = Color(0xFF4A57D6),
+    primaryContainer = Color(0xFFD6E6FF),
+    onPrimaryContainer = Color(0xFF002454),
+    secondary = Color(0xFF00796B),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE0E3FF),
-    onSecondaryContainer = Color(0xFF0A1466),
+    secondaryContainer = Color(0xFFCCEEE9),
+    onSecondaryContainer = Color(0xFF002923),
     tertiary = Color(0xFFB57200),
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFFFE0A3),
@@ -56,8 +105,13 @@ private val NovaLightColorScheme = lightColorScheme(
     onSurface = LightTextPrimary,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightTextSecondary,
-    outline = Color(0xFFD0D5E2),
-    outlineVariant = Color(0xFFE4E7F0),
+    surfaceContainerLowest = LightSurface,
+    surfaceContainerLow = Color(0xFFF8F9FD),
+    surfaceContainer = Color(0xFFEEF2F9),
+    surfaceContainerHigh = LightSurfaceVariant,
+    surfaceContainerHighest = Color(0xFFDCE3F0),
+    outline = Color(0xFFC8D1E2),
+    outlineVariant = Color(0xFFE0E6F0),
 )
 
 val NovaShapes = Shapes(
@@ -69,10 +123,17 @@ val NovaShapes = Shapes(
 
 @Composable
 fun NovaPlayTheme(
+    themeKey: String = "oled_blue",
     darkTheme: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) NovaDarkColorScheme else NovaLightColorScheme
+    val colorScheme = when {
+        !darkTheme || themeKey == "light" -> NovaLightColorScheme
+        themeKey == "obsidian_coral" -> ObsidianCoralColorScheme
+        themeKey == "midnight_indigo" -> MidnightIndigoColorScheme
+        themeKey == "warm_amber" -> WarmAmberColorScheme
+        else -> OledBlueColorScheme
+    }
 
     MaterialTheme(
         colorScheme = colorScheme,

@@ -1,10 +1,11 @@
 <resources>
     <string name="app_name">NovaPlay</string>
-    <string name="nav_discover">Discover</string>
-    <string name="nav_shorts">Shorts</string>
-    <string name="nav_library">Library</string>
-    <string name="nav_music">Music</string>
-    <string name="nav_tools">Studio</string>
+    <string name="nav_local">Local</string>
+    <string name="nav_video">Video</string>
+    <string name="nav_fatafat">Fatafat</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_downloads">Downloads</string>
+    <string name="title_folders">Folders</string>
     <string name="action_play_now">Play Now</string>
     <string name="action_resume">Resume</string>
     <string name="action_add_video">Add Video</string>
